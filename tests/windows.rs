@@ -9,6 +9,18 @@ use std::{
 const BIN: &str = env!("CARGO_BIN_EXE_aheno");
 
 #[test]
+fn redirected_dashboard_prints_one_plain_snapshot() {
+    for args in [&[][..], &["top"][..]] {
+        let out = Command::new(BIN).args(args).env_remove("AHENO_TEST_FREE").output().unwrap();
+        assert!(out.status.success());
+        let text = String::from_utf8(out.stdout).unwrap();
+        assert_eq!(text.matches("ahenobarbus   guard ").count(), 1);
+        assert!(text.contains("memory [") && text.contains("PRIVATE (MB)"));
+        assert!(!text.contains('\x1b'));
+    }
+}
+
+#[test]
 fn shell_hook_replies_follow_the_agent_format() {
     use std::io::Write;
     let dir = std::env::temp_dir().join(format!("aheno hook {}", std::process::id()));
