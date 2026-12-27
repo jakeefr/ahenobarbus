@@ -26,6 +26,9 @@ const HELP: &str = "
   aheno version              the version
   aheno log                  recent queue and memory waits
 
+  aheno setup <agent>        connect claude, codex or cursor after confirmation
+  aheno uninstall <agent>    remove this copy's hook for that agent
+
   Example: aheno run --slots 2 cargo test
   On Windows only these commands work. Jobs take turns and wait for memory, but
   nothing is slowed or paused, and nobody looks at the heat.
@@ -35,6 +38,8 @@ const HELP: &str = "
 mod history;
 
 const ERROR_SHARING_VIOLATION: i32 = 32;
+
+mod hooks;
 
 /// Percent of memory free. The same limits as on a Mac.
 const TOO_LITTLE: u32 = 15;
@@ -270,6 +275,10 @@ pub fn main() {
         ["check"] => exit(check(false)),
         ["check", "--json"] => exit(check(true)),
         ["check", other, ..] => fail(&format!("check does not know {other}. Try: aheno help")),
+        ["hook"] => hooks::hook(),
+        ["setup" | "uninstall", "--help" | "-h"] | ["help", "setup" | "uninstall"] => print!("{HELP}"),
+        ["setup" | "uninstall", agent] => hooks::configure(agent, words[0] == "setup").unwrap_or_else(|e| fail(&e.to_string())),
+        ["setup" | "uninstall", ..] => fail("choose claude, codex or cursor"),
         ["run", ..] => {
             let (slots, max_wait, cmd) = options(&a[1..]);
             if cmd.is_empty() {
