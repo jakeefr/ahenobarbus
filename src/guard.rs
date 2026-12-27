@@ -572,7 +572,10 @@ fn watch(o: &Options, tick: Duration, keeper: &mut Keeper, t: &mut Touched, upda
         }
         let load = budget.state(!t.slowed.is_empty());
         let stay = heat.state().filter(|_| now.health == Health::Calm);
-        let load = load.filter(|l| l.cause == Cause::Load).or(stay).or(load).filter(|_| !strict && now.health == Health::Calm);
+        // A Mac that is short of memory gets warm just the same.
+        let tight = now.health == Health::Strained && now.cause == Cause::Memory;
+        let may = |l: &State| !strict && (now.health == Health::Calm || (tight && l.cause == Cause::Load));
+        let load = load.filter(|l| l.cause == Cause::Load).or(stay).or(load).filter(may);
         // Heat slows all of them anyway, and what is milder must not hide it.
         let yours = share.filter(|_| !strict && now.health != Health::Danger && now.cause != Cause::Heat);
         let evenly = even.filter(|_| !strict && now.health == Health::Calm);

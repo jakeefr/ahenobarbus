@@ -388,7 +388,7 @@ pub fn closed(s: State, cpu: u32) -> Option<State> {
 pub struct Budget {
     /// Percent of the fast cores.
     pub limit: f32,
-    /// How busy they were over the last 20 seconds or so. Short bursts are free.
+    /// How busy they were over the last 40 seconds or so. Short bursts are free.
     recent: f32,
     warm: u32,
     cool: u32,
@@ -396,11 +396,11 @@ pub struct Budget {
 
 impl Budget {
     pub const START: f32 = 75.0;
-    /// Below this nothing is eased before the Mac is warm. Your own apps heat it too, so it
-    /// would learn to slow jobs on a cool Mac that has little to do.
-    const LEAST: f32 = 60.0;
+    /// Below this nothing is eased before the Mac is warm. One steady job on one core is about 25%,
+    /// so that is always free. A Mac without a fan got warm after minutes of only 30 to 45%.
+    const LEAST: f32 = 35.0;
     /// The gap between easing off and giving back, so it does not flip all the time.
-    const GAP: f32 = 25.0;
+    const GAP: f32 = 15.0;
 
     pub fn new(limit: f32) -> Self {
         Self { limit: limit.clamp(Self::LEAST, 100.0), recent: 0.0, warm: 0, cool: 0 }
@@ -411,7 +411,7 @@ impl Budget {
     }
     /// Once per second. True if the limit has changed.
     pub fn see(&mut self, fast: u32, thermal: u64) -> bool {
-        self.recent += (fast as f32 - self.recent) * 0.05;
+        self.recent += (fast as f32 - self.recent) * 0.025;
         let before = self.limit;
         if thermal > 0 {
             // At once, and then more for as long as it stays warm.
@@ -423,7 +423,7 @@ impl Budget {
             self.warm = 0;
             // Being cool while nothing happens proves nothing.
             self.cool += (self.recent > self.low()) as u32;
-            if self.cool >= 600 {
+            if self.cool >= 1800 {
                 (self.limit, self.cool) = (self.limit + 5.0, 0);
             }
         }
@@ -576,7 +576,11 @@ pub fn decide(state: State, jobs: &[Job], max_pause: Duration) -> Action {
     let behind = matches!(state.cause, Cause::Share | Cause::Behind | Cause::Fair);
     let first = |j: &Job| Some(j.id) == keep && !load && state.cause != Cause::Steady;
     let too_long = |j: &&Job| {
-        !hot && !behind && !j.behind && j.slowed_for.is_some_and(|d| d >= max_pause || first(j)) && j.paused_for.is_none()
+        !hot && !load
+            && !behind
+            && !j.behind
+            && j.slowed_for.is_some_and(|d| d >= max_pause || first(j))
+            && j.paused_for.is_none()
     };
     if let Some(job) = jobs.iter().filter(too_long).min_by_key(|j| j.id.start) {
         return Action::Restore(job.id);
@@ -1195,45 +1199,47 @@ mod tests {
         let mut b = Budget::new(75.0);
         (0..15).for_each(|_| assert!(!b.see(100, 0)));
         assert_eq!(b.state(false), None, "a short burst is free");
-        (0..30).for_each(|_| assert!(!b.see(100, 0)));
+        (0..45).for_each(|_| assert!(!b.see(100, 0)));
         let load = b.state(false).unwrap();
         assert_eq!((load.health, load.cause), (Health::Strained, Cause::Load));
         assert_eq!(decide(load, &[job(1, None), job(2, None)], MAX), Action::Slow(id(2)));
         assert_eq!(decide(load, &[job(1, None), slowed(2)], MAX), Action::Slow(id(1)), "the oldest last");
         assert_eq!(decide(load, &[slowed(1), slowed(2)], MAX), Action::Wait);
-        (0..10).for_each(|_| assert!(!b.see(10, 0)));
+        (0..8).for_each(|_| assert!(!b.see(10, 0)));
         let steady = b.state(true).unwrap();
         assert_eq!(steady.cause, Cause::Steady);
         assert_eq!(decide(steady, &[slowed(1), job(2, None)], MAX), Action::Wait, "neither way");
-        (0..20).for_each(|_| assert!(!b.see(10, 0)));
+        (0..30).for_each(|_| assert!(!b.see(10, 0)));
         assert_eq!(b.state(true), None);
         assert_eq!(decide(calm(), &[slowed(1), slowed(2)], MAX), Action::Restore(id(1)));
     }
     #[test]
     fn the_limit_learns_what_this_mac_can_take() {
         let mut b = Budget::new(75.0);
-        assert!(b.see(100, 1) && b.limit == 60.0, "heat lowers it at once");
+        assert!(b.see(100, 1) && b.limit == 55.0, "heat lowers it at once");
         (0..9000).for_each(|_| _ = b.see(100, 2));
-        assert_eq!(b.limit, 60.0, "but some always stays");
+        assert_eq!(b.limit, 35.0, "but some always stays");
         let mut from_the_top = Budget::new(100.0);
         (0..31).for_each(|_| _ = from_the_top.see(100, 1));
         assert_eq!(from_the_top.limit, 70.0, "and further while it lasts");
         (0..5000).for_each(|_| _ = b.see(0, 0));
-        assert!(b.limit <= 65.0, "doing nothing proves nothing");
+        assert!(b.limit <= 40.0, "doing nothing proves nothing");
         let mut b = Budget::new(75.0);
-        (0..5000).for_each(|_| _ = b.see(100, 0));
+        (0..10000).for_each(|_| _ = b.see(100, 0));
         assert_eq!(b.limit, 100.0, "a Mac that stays cool is soon left alone");
     }
     #[test]
-    fn a_cool_mac_with_little_to_do_gives_jobs_everything() {
-        // Learned by an older version, on a Mac that was often warm.
+    fn one_steady_job_keeps_full_speed_on_a_mac_that_gets_warm_easily() {
+        // Learned on a Mac that was often warm.
         let mut b = Budget::new(20.0);
-        (0..3000).for_each(|_| _ = b.see(55, 0));
-        assert_eq!(b.state(false), None);
-        (0..200).for_each(|_| _ = b.see(30, 0));
+        (0..1500).for_each(|_| _ = b.see(28, 0));
+        assert_eq!(b.state(false), None, "one core of four");
+        (0..8).for_each(|_| _ = b.see(60, 0));
+        assert_eq!(b.state(false), None, "a short burst is free");
+        (0..180).for_each(|_| _ = b.see(42, 0));
+        assert_eq!(b.state(false).unwrap().cause, Cause::Load, "minutes of this made it warm");
+        (0..120).for_each(|_| _ = b.see(12, 0));
         assert_eq!(b.state(true), None, "and what was slowed gets its speed back");
-        (0..200).for_each(|_| _ = b.see(100, 0));
-        assert_eq!(b.state(false).unwrap().cause, Cause::Load, "a full load still eases off in time");
     }
     #[test]
     fn nothing_stays_slowed_too_long() {
@@ -1241,6 +1247,13 @@ mod tests {
         assert_eq!(decide(v(1, 80, 1), &[job(1, None), tired], MAX), Action::Restore(id(2)));
         let rested = Job { grace: true, ..job(2, None) };
         assert_eq!(decide(v(1, 80, 1), &[job(1, None), rested], MAX), Action::Wait);
+    }
+    #[test]
+    fn a_load_that_goes_on_is_not_given_back_after_a_while() {
+        let because = |cause| State { health: Health::Strained, cause, why: "" };
+        let long = Job { slowed_for: Some(Duration::from_secs(900)), ..job(1, None) };
+        assert_eq!(decide(because(Cause::Load), &[long.clone(), slowed(2)], MAX), Action::Wait);
+        assert_eq!(decide(because(Cause::Steady), &[long, slowed(2)], MAX), Action::Restore(id(1)), "once it is less");
     }
     #[test]
     fn heat_never_touches_an_idle_job() {

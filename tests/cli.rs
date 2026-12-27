@@ -380,6 +380,16 @@ fn a_long_load_is_eased_before_it_gets_warm() {
     wait_for("a lower limit", || fs::read_to_string(lab.dir.join("budget")).is_ok_and(|b| b.trim() != "75"));
 }
 
+/// Tight memory alone only slows the newest.
+#[test]
+fn a_long_load_is_eased_while_memory_is_tight_too() {
+    let mut lab = Lab::new("easetight", 29);
+    lab.guard(true);
+    lab.set("1 20 0 0 50 99999 100");
+    wait_for("the oldest to ease too", || lab.slowed(1));
+    assert!(!lab.paused(1) && !lab.paused(2));
+}
+
 #[test]
 fn jobs_make_room_while_you_use_the_mac() {
     let mut lab = Lab::new("share", 16);

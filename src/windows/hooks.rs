@@ -250,7 +250,7 @@ pub fn hook() {
             }
         }
         if let Some(reason) = reason {
-            super::display::record(&format!("agent command waited {} ms, last reason: {reason}", start.elapsed().as_millis()));
+            super::history::record(&format!("agent command waited {} ms, last reason: {reason}", start.elapsed().as_millis()));
         }
     }
     if cursor {

@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Jobs are eased earlier on a Mac that gets warm easily. A Mac without a fan got warm after minutes with only 30 to 45% of its fast cores busy, but aheno waited for 60%. Now it can learn to start at 35%. It also does this while memory is tight, and for as long as the load lasts; before, jobs got full speed back after 90 seconds even then. One steady job on one core still has full speed
 - A warm Mac slows all heavy jobs at once. When one job was slowed already, or memory was tight, aheno could miss the others, and they went on at full speed until the Mac was too hot
 - Jobs stay slowed for as long as the Mac is warm. Before, aheno gave up after ten minutes and gave them full speed, which could overheat a Mac that was only warm
 - Many short commands in a row are slowed on a warm Mac too. Each one was too young to be noticed

@@ -1,6 +1,6 @@
 //! A private job for this invocation. Children inherit membership at creation,
 //! so even a compiler launched immediately by a shell is covered.
-use super::{display, login, pressure::WINDOW};
+use super::{history, login, pressure::WINDOW};
 use std::{
     io::{self, Read, Write},
     os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle},
@@ -67,9 +67,9 @@ impl Guard {
         self.cap = cap;
         if !cfg!(test) {
             if cap == 0 {
-                display::record("CPU cap released");
+                history::record("CPU cap released");
             } else {
-                display::record(&format!("CPU capped at {:.2}% under pressure", cap as f64 / 100.0));
+                history::record(&format!("CPU capped at {:.2}% under pressure", cap as f64 / 100.0));
             }
         }
         Ok(())
@@ -137,7 +137,7 @@ impl Guard {
             let rested = pause.is_some();
             drop(pause);
             if rested && !reported {
-                display::record("briefly paused the newest job at 5% or less free memory");
+                history::record("briefly paused the newest job at 5% or less free memory");
                 reported = true;
             }
             match result {

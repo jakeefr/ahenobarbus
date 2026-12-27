@@ -16,6 +16,7 @@ use std::{
 mod agents;
 mod display;
 mod guard;
+mod history;
 mod hooks;
 mod login;
 mod pressure;
@@ -187,7 +188,7 @@ fn turn(slots: usize, max_wait: Duration) -> io::Result<File> {
         wait("this computer is almost out of memory");
     }
     if told {
-        display::record(&format!("waited {} ms, last reason: {reason}", began.elapsed().as_millis()));
+        history::record(&format!("waited {} ms, last reason: {reason}", began.elapsed().as_millis()));
     }
     Ok(turn)
 }
@@ -289,7 +290,7 @@ pub fn main() {
     let words: Vec<&str> = words.iter().map(|w| w.as_ref()).collect();
     match words[..] {
         [] | ["top"] => display::top().unwrap_or_else(|e| fail(&e.to_string())),
-        ["log"] => display::log().unwrap_or_else(|e| fail(&e.to_string())),
+        ["log"] => history::log().unwrap_or_else(|e| fail(&e.to_string())),
         ["uninstall"] => {
             let mut errors = vec![];
             if let Err(e) = login::configure(false) {
