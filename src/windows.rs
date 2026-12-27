@@ -14,6 +14,8 @@ use std::{
 };
 
 mod agents;
+mod hooks;
+mod pressure;
 
 const HELP: &str = "
   aheno run [options] <command>        run a heavy command when it is its turn
@@ -22,6 +24,8 @@ const HELP: &str = "
   aheno check [--json]       for agents: is there room for heavy work?
                              the exit code is 0 to go ahead, 75 to wait
   aheno jobs                 list agents and the processes they started
+  aheno setup <agent>        connect claude, codex or cursor with your confirmation
+  aheno uninstall <agent>    disconnect that agent
   aheno help                 this text
   aheno version              the version
 
@@ -250,6 +254,8 @@ pub fn main() {
         ["version" | "--version" | "-V", extra, ..] => {
             fail(&format!("version takes nothing after it, but got {extra}. Try: aheno help"))
         }
+        ["setup" | "uninstall", agent] => hooks::configure(agent, words[0] == "setup").unwrap_or_else(|e| fail(&e.to_string())),
+        ["hook"] => hooks::hook(),
         ["jobs"] => agents::show().unwrap_or_else(|e| fail(&e.to_string())),
         ["check"] => exit(check(false)),
         ["check", "--json"] => exit(check(true)),
