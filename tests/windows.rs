@@ -9,6 +9,18 @@ use std::{
 const BIN: &str = env!("CARGO_BIN_EXE_aheno");
 
 #[test]
+fn redirected_dashboard_prints_one_plain_snapshot() {
+    for args in [&[][..], &["top"][..]] {
+        let out = Command::new(BIN).args(args).env_remove("AHENO_TEST_FREE").output().unwrap();
+        assert!(out.status.success());
+        let text = String::from_utf8(out.stdout).unwrap();
+        assert_eq!(text.matches("ahenobarbus   guard ").count(), 1);
+        assert!(text.contains("memory [") && text.contains("PRIVATE (MB)"));
+        assert!(!text.contains('\x1b'));
+    }
+}
+
+#[test]
 fn shell_hook_replies_follow_the_agent_format() {
     use std::io::Write;
     let dir = std::env::temp_dir().join(format!("aheno hook {}", std::process::id()));
@@ -127,6 +139,21 @@ fn log_keeps_the_last_thirty_events_across_rotation() {
     for (line, n) in lines.iter().zip((7..=36).rev()) {
         assert!(line.ends_with(&format!("event {n}")), "{line}");
     }
+}
+
+#[test]
+fn help_stops_at_the_child_command() {
+    for name in ["run", "check", "jobs", "setup", "uninstall", "log", "top", "version"] {
+        for args in [["help", name], [name, "--help"], [name, "-h"]] {
+            let out = Command::new(BIN).args(args).output().unwrap();
+            assert!(out.status.success(), "{args:?}");
+            assert!(String::from_utf8_lossy(&out.stdout).contains("aheno run"));
+        }
+    }
+    let run = |args: &[&str]| Command::new(BIN).env("AHENO_JOB", "1").args(["run", "--slots", "1"]).args(args).output().unwrap();
+    assert!(run(&["--help"]).status.success());
+    let child = run(&["--", "cmd.exe", "/d", "/c", "echo", "--help"]);
+    assert_eq!(String::from_utf8_lossy(&child.stdout).trim(), "--help");
 }
 
 #[test]

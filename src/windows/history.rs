@@ -7,6 +7,7 @@ use std::{
 };
 
 pub fn record(event: &str) {
+    let _ = fs::create_dir_all(home());
     let file = home().join("windows.log");
     if fs::metadata(&file).is_ok_and(|m| m.len() > 256 * 1024) {
         let _ = fs::rename(&file, home().join("windows.previous.log"));
@@ -37,7 +38,7 @@ pub fn log() -> io::Result<()> {
         }
     }
     if shown == 0 {
-        println!("No waits yet.");
+        println!("No waits or changes yet.");
     }
     Ok(())
 }

@@ -1,6 +1,6 @@
 //! `aheno run` and `aheno check` on Windows: heavy commands take turns, and wait while
 //! memory is short. A turn is a file opened without sharing, so Windows frees it even if
-//! we crash. Nothing here slows other jobs or looks at heat.
+//! we crash. Heat is not measured.
 use std::{
     env,
     ffi::{OsStr, OsString},
@@ -14,6 +14,13 @@ use std::{
 };
 
 mod agents;
+mod display;
+mod guard;
+mod history;
+mod hooks;
+mod login;
+mod pressure;
+mod rest;
 
 const HELP: &str = "
   aheno run [options] <command>        run a heavy command when it is its turn
@@ -22,24 +29,22 @@ const HELP: &str = "
   aheno check [--json]       for agents: is there room for heavy work?
                              the exit code is 0 to go ahead, 75 to wait
   aheno jobs                 list agents and the processes they started
+  aheno setup <agent>        connect claude, codex or cursor with your confirmation
+  aheno uninstall <agent>    disconnect that agent
+  aheno setup guard          start protection now and at login, after confirmation
+  aheno uninstall guard      stop protection and remove the login entry
+  aheno uninstall            remove the login entry and hooks for this copy
+  aheno log                  recent waits and CPU limits
+  aheno top                  live view in Windows Terminal
   aheno help                 this text
   aheno version              the version
-  aheno log                  recent queue and memory waits
-
-  aheno setup <agent>        connect claude, codex or cursor after confirmation
-  aheno uninstall <agent>    remove this copy's hook for that agent
 
   Example: aheno run --slots 2 cargo test
-  On Windows only these commands work. Jobs take turns and wait for memory, but
-  nothing is slowed or paused, and nobody looks at the heat.
+  Only commands launched through aheno run can be slowed or paused.
 
 ";
 
-mod history;
-
 const ERROR_SHARING_VIOLATION: i32 = 32;
-
-mod hooks;
 
 /// Percent of memory free. The same limits as on a Mac.
 const TOO_LITTLE: u32 = 15;
@@ -104,11 +109,15 @@ fn answer(free: Option<u32>) -> (&'static str, &'static str, &'static str, i32) 
 fn check(json: bool) -> i32 {
     let free = free_percent();
     let (word, reason, advice, code) = answer(free);
-    let handling = "Nothing: on Windows nothing runs in the background yet. aheno run waits for its turn and for memory.";
+    let (guard, handling) = if login::active() {
+        ("on", "The guard watches CPU and memory for aheno run.")
+    } else {
+        ("off", "aheno run waits for its turn and for memory.")
+    };
     if json {
         let free = free.map_or("null".into(), |n| n.to_string());
         println!(
-            r#"{{"answer":"{word}","reason":"{reason}","advice":"{advice}","handling":"{handling}","memory_free_percent":{free},"heat":"not measured","guard":"off","mode":"safe","held_back":[],"biggest_apps":[]}}"#
+            r#"{{"answer":"{word}","reason":"{reason}","advice":"{advice}","handling":"{handling}","memory_free_percent":{free},"heat":"not measured","guard":"{guard}","mode":"safe","held_back":[],"biggest_apps":[]}}"#
         );
     } else {
         println!("{word}: {reason}. {advice}");
@@ -207,10 +216,18 @@ fn on_path(name: &OsStr) -> Option<PathBuf> {
 
 fn run(slots: usize, max_wait: Duration, cmd: &[OsString]) -> io::Result<i32> {
     // A job inside a job already has a turn. Waiting again would deadlock.
-    let _turn = match env::var_os("AHENO_JOB") {
+    let turn_file = match env::var_os("AHENO_JOB") {
         Some(_) => None,
         // Without a place to write nobody can take turns. The command matters more.
         None => turn(slots, max_wait).map_err(|e| eprintln!("aheno: not waiting for a turn: {}: {e}", home().display())).ok(),
+    };
+    let guard = if turn_file.is_some() && login::enabled() {
+        guard::Guard::attach()
+            .and_then(|g| g.keeper().map(|k| (g, k)))
+            .map_err(|e| eprintln!("aheno: cannot guard this job: {e}"))
+            .ok()
+    } else {
+        None
     };
     unsafe { SetConsoleCtrlHandler(Some(leave_to_child), 1) };
     let start = |name: &OsStr| Command::new(name).args(&cmd[1..]).env("AHENO_JOB", "1").spawn();
@@ -228,6 +245,11 @@ fn run(slots: usize, max_wait: Duration, cmd: &[OsString]) -> io::Result<i32> {
             return Ok(if e.kind() == io::ErrorKind::NotFound { 127 } else { 126 });
         }
     };
+    if let Some((mut guard, mut keeper)) = guard {
+        if let Err(e) = guard.watch(&child, &mut keeper) {
+            eprintln!("aheno: guard unavailable: {e}");
+        }
+    }
     Ok(child.wait()?.code().unwrap_or(1))
 }
 
@@ -235,7 +257,14 @@ fn run(slots: usize, max_wait: Duration, cmd: &[OsString]) -> io::Result<i32> {
 /// and the command.
 fn options(mut a: &[OsString]) -> (usize, Duration, &[OsString]) {
     let (mut slots, mut max_wait) = (None, 60);
-    while let Some(flag) = a.first().map(|f| f.to_string_lossy()).filter(|f| f.starts_with("--")) {
+    while let Some(flag) = a.first().map(|f| f.to_string_lossy()) {
+        if flag == "--help" || flag == "-h" {
+            print!("{HELP}");
+            exit(0);
+        }
+        if !flag.starts_with("--") {
+            break;
+        }
         if flag == "--" {
             a = &a[1..];
             break;
@@ -260,25 +289,43 @@ pub fn main() {
     let words: Vec<_> = a.iter().map(|w| w.to_string_lossy()).collect();
     let words: Vec<&str> = words.iter().map(|w| w.as_ref()).collect();
     match words[..] {
-        []
-        | ["help" | "--help" | "-h"]
-        | ["help", "run" | "check" | "log"]
-        | ["log", "--help" | "-h"]
-        | ["run", "--help" | "-h", ..] => print!("{HELP}"),
+        [] | ["top"] => display::top().unwrap_or_else(|e| fail(&e.to_string())),
         ["log"] => history::log().unwrap_or_else(|e| fail(&e.to_string())),
-        ["log", ..] => fail("log takes no arguments on Windows"),
+        ["uninstall"] => {
+            let mut errors = vec![];
+            if let Err(e) = login::configure(false) {
+                errors.push(e.to_string());
+            }
+            for agent in ["claude", "codex", "cursor"] {
+                if let Err(e) = hooks::configure(agent, false) {
+                    errors.push(format!("{agent}: {e}"));
+                }
+            }
+            if !errors.is_empty() {
+                fail(&errors.join(", "));
+            }
+        }
+        ["setup" | "uninstall", "guard"] => login::configure(words[0] == "setup").unwrap_or_else(|e| fail(&e.to_string())),
+        ["background"] => login::start().unwrap_or_else(|e| fail(&e.to_string())),
+        ["release-on-exit", handle] => guard::release_on_exit(handle).unwrap_or_else(|e| fail(&e.to_string())),
+        ["watch"] => login::watch().unwrap_or_else(|e| fail(&e.to_string())),
+        ["help" | "--help" | "-h"]
+        | ["help", "run" | "check" | "jobs" | "setup" | "uninstall" | "log" | "top" | "version"]
+        | ["check" | "jobs" | "setup" | "uninstall" | "log" | "top" | "version", "--help" | "-h"] => print!("{HELP}"),
+        ["setup"] => fail("setup needs claude, codex, cursor or guard. Try: aheno help"),
+        ["setup" | "uninstall", _, _, ..] | ["jobs" | "log" | "top", _, ..] => {
+            fail(&format!("too many arguments for {}. Try: aheno help", words[0]))
+        }
         ["version" | "--version" | "-V"] => println!("aheno {}", env!("CARGO_PKG_VERSION")),
         ["version" | "--version" | "-V", extra, ..] => {
             fail(&format!("version takes nothing after it, but got {extra}. Try: aheno help"))
         }
+        ["setup" | "uninstall", agent] => hooks::configure(agent, words[0] == "setup").unwrap_or_else(|e| fail(&e.to_string())),
+        ["hook"] => hooks::hook(),
         ["jobs"] => agents::show().unwrap_or_else(|e| fail(&e.to_string())),
         ["check"] => exit(check(false)),
         ["check", "--json"] => exit(check(true)),
         ["check", other, ..] => fail(&format!("check does not know {other}. Try: aheno help")),
-        ["hook"] => hooks::hook(),
-        ["setup" | "uninstall", "--help" | "-h"] | ["help", "setup" | "uninstall"] => print!("{HELP}"),
-        ["setup" | "uninstall", agent] => hooks::configure(agent, words[0] == "setup").unwrap_or_else(|e| fail(&e.to_string())),
-        ["setup" | "uninstall", ..] => fail("choose claude, codex or cursor"),
         ["run", ..] => {
             let (slots, max_wait, cmd) = options(&a[1..]);
             if cmd.is_empty() {
