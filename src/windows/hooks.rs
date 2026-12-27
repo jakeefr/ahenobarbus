@@ -43,7 +43,7 @@ fn settings(agent: &str) -> io::Result<PathBuf> {
         .map(PathBuf::from)
         .or_else(|| env::var_os("USERPROFILE").map(|p| PathBuf::from(p).join(folder)))
         .filter(|p| p.is_absolute() && p.is_dir())
-        .ok_or_else(|| io::Error::other(format!("cannot find the {agent} settings directory")))?;
+        .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, format!("cannot find the {agent} settings directory")))?;
     Ok(root.join(file))
 }
 
@@ -111,7 +111,10 @@ pub fn confirm(text: &str) -> bool {
 }
 
 pub fn configure(agent: &str, add: bool) -> io::Result<()> {
-    let path = settings(agent)?;
+    let path = match settings(agent) {
+        Err(e) if !add && e.kind() == io::ErrorKind::NotFound => return Ok(()),
+        path => path?,
+    };
     let exe = env::current_exe()?;
     let ours = group(agent, exe.to_str().ok_or_else(|| io::Error::other("invalid executable path"))?)?;
     if path.is_symlink() {
@@ -173,9 +176,9 @@ fn heavy(command: &str) -> bool {
         }
         let name = words.next().unwrap_or("").trim_matches(['\'', '"']).rsplit(['/', '\\']).next().unwrap_or("");
         let name = name.strip_suffix(".exe").or_else(|| name.strip_suffix(".cmd")).unwrap_or(name);
-        let mut sub = words.next().unwrap_or("").trim_matches([char::from(34), char::from(39)]);
+        let mut sub = words.next().unwrap_or("").trim_matches(['"', '\'']);
         if sub == "run" && matches!(name, "npm" | "pnpm" | "yarn" | "bun") {
-            sub = words.next().unwrap_or("").trim_matches([char::from(34), char::from(39)]);
+            sub = words.next().unwrap_or("").trim_matches(['"', '\'']);
         }
         match name {
             "cargo" => matches!(sub, "build" | "test" | "check" | "clippy" | "bench" | "run" | "b" | "t"),
@@ -207,6 +210,9 @@ pub fn hook() {
             if !monitor.pressured() && !matches!(try_lock("slot-0"), Ok(None)) {
                 break;
             }
+        }
+        if start.elapsed() >= WINDOW * 2 {
+            super::display::record(&format!("agent command waited {} ms for room", start.elapsed().as_millis()));
         }
     }
     if cursor {

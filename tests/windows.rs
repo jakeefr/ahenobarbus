@@ -51,6 +51,7 @@ fn reports_bad_options_and_missing_programs() {
 }
 
 #[test]
+#[cfg(debug_assertions)]
 fn check_answers_agents_and_a_job_waits_for_memory() {
     let dir = std::env::temp_dir().join(format!("aheno memory {}", std::process::id()));
     fs::create_dir_all(&dir).unwrap();
@@ -83,6 +84,8 @@ fn check_answers_agents_and_a_job_waits_for_memory() {
     fs::write(dir.join("more"), "60").unwrap();
     fs::rename(dir.join("more"), &free).unwrap();
     assert_eq!(job.wait().unwrap().code(), Some(7));
+    let log = aheno(&["log"]).output().unwrap();
+    assert!(String::from_utf8_lossy(&log.stdout).contains("low memory"));
     // Nobody waits forever.
     set("10");
     assert_eq!(aheno(&["run", "--max-wait", "0", "cmd.exe", "/d", "/c", "exit 8"]).status().unwrap().code(), Some(8));
@@ -119,5 +122,35 @@ fn finds_a_batch_file_on_path() {
     assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "found");
     assert_eq!(out.status.code(), Some(19), "{out:?}");
     assert!(String::from_utf8_lossy(&out.stderr).contains("got say \"hi\" now."), "{out:?}");
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn shell_hooks_leave_permission_to_the_agent() {
+    use std::io::Write;
+    let dir = std::env::temp_dir().join(format!("aheno hook {}", std::process::id()));
+    fs::create_dir_all(&dir).unwrap();
+    let free = dir.join("free");
+    fs::write(&free, "85").unwrap();
+    for (payload, reply) in [
+        (r#"{"tool_name":"PowerShell","tool_input":{"command":"git status"}}"#, ""),
+        (r#"{"tool_name":"Bash","tool_input":{"command":"echo ok"}}"#, ""),
+        (r#"{"hook_event_name":"beforeShellExecution","command":"git status"}"#, r#"{"permission":"allow"}"#),
+        ("not JSON", ""),
+    ] {
+        let mut child = Command::new(BIN)
+            .arg("hook")
+            .env_remove("AHENO_JOB")
+            .env("AHENO_HOME", &dir)
+            .env("AHENO_TEST_FREE", &free)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        child.stdin.take().unwrap().write_all(payload.as_bytes()).unwrap();
+        let result = child.wait_with_output().unwrap();
+        assert!(result.status.success());
+        assert_eq!(String::from_utf8_lossy(&result.stdout).trim(), reply);
+    }
     fs::remove_dir_all(dir).unwrap();
 }
