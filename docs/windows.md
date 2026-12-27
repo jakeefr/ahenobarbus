@@ -29,8 +29,9 @@ Only new commands started with `aheno run` while the guard is active are managed
 The dashboard can identify other agents, but their process names never authorize changing them.
 A job that cannot join a nested Windows job object continues without CPU control.
 
-The guard checks every half second. At 90% CPU or 85% physical memory use, each managed
-job gets at most half the CPU budget available to it. CPU pressure clears below 75%,
+The guard checks every half second. At 90% CPU or 85% physical memory use, the wrappers
+split a 50% CPU budget across active jobs in the same aheno home. For two jobs
+that means 25% each. Windows applies each limit relative to any parent job. CPU pressure clears below 75%,
 memory pressure below 80%. After five calm seconds the wrapper removes its cap.
 These are experimental thresholds. There is no temperature estimate or memory limit.
 

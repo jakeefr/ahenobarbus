@@ -23,7 +23,7 @@ use windows_sys::Win32::{
 
 pub struct Guard {
     job: OwnedHandle,
-    limited: bool,
+    cap: u32,
 }
 
 impl Guard {
@@ -33,7 +33,7 @@ impl Guard {
         if raw.is_null() {
             return Err(io::Error::last_os_error());
         }
-        Ok(Self { job: unsafe { OwnedHandle::from_raw_handle(raw) }, limited: false })
+        Ok(Self { job: unsafe { OwnedHandle::from_raw_handle(raw) }, cap: 0 })
     }
 
     pub fn attach() -> io::Result<Self> {
@@ -44,14 +44,14 @@ impl Guard {
         Ok(guard)
     }
 
-    fn limit(&mut self, on: bool) -> io::Result<()> {
-        if on == self.limited {
+    fn limit(&mut self, cap: u32) -> io::Result<()> {
+        if cap == self.cap {
             return Ok(());
         }
         let mut rate = Rate::default();
-        if on {
+        if cap != 0 {
             rate.ControlFlags = JOB_OBJECT_CPU_RATE_CONTROL_ENABLE | JOB_OBJECT_CPU_RATE_CONTROL_HARD_CAP;
-            rate.Anonymous.CpuRate = 5000; // hundredths of a percent
+            rate.Anonymous.CpuRate = cap; // hundredths of a percent
         }
         let ok = unsafe {
             SetInformationJobObject(
@@ -64,9 +64,13 @@ impl Guard {
         if ok == 0 {
             return Err(io::Error::last_os_error());
         }
-        self.limited = on;
+        self.cap = cap;
         if !cfg!(test) {
-            display::record(if on { "CPU capped at 50% under pressure" } else { "CPU cap released" });
+            if cap == 0 {
+                display::record("CPU cap released");
+            } else {
+                display::record(&format!("CPU capped at {:.2}% under pressure", cap as f64 / 100.0));
+            }
         }
         Ok(())
     }
@@ -108,21 +112,24 @@ impl Guard {
             // The cap itself can bring CPU use below the recovery threshold.
             // Give other apps a few seconds before trying full speed again.
             if !login::active() || keeper.try_wait()?.is_some() {
-                return self.limit(false);
+                return self.limit(0);
             }
-            if login::slow() {
+            let slow = login::slow();
+            let (jobs, newest) =
+                if slow || self.cap != 0 { ticket.as_ref().map_or((1, false), super::rest::Ticket::peers) } else { (1, false) };
+            if slow {
                 calm_since = None;
-                self.limit(true)?;
-            } else if self.limited && calm_since.get_or_insert_with(Instant::now).elapsed() >= Duration::from_secs(5) {
-                self.limit(false)?;
+                self.limit((5000 / jobs).max(1))?;
+            } else if self.cap != 0 && calm_since.get_or_insert_with(Instant::now).elapsed() >= Duration::from_secs(5) {
+                self.limit(0)?;
             }
             // Slow first. After four critical readings, rest only
             // the newest of several jobs for one sample, then check again.
-            critical = if self.limited && super::free_percent().is_some_and(|n| n <= 5) { critical + 1 } else { 0 };
+            critical = if self.cap != 0 && super::free_percent().is_some_and(|n| n <= 5) { critical + 1 } else { 0 };
             let mut pause = None;
             if critical >= 4 {
                 critical = 0;
-                if ticket.as_ref().is_some_and(super::rest::Ticket::newest) {
+                if newest {
                     pause = super::rest::pause(child);
                 }
             }
@@ -134,7 +141,7 @@ impl Guard {
                 reported = true;
             }
             match result {
-                WAIT_OBJECT_0 => return self.limit(false),
+                WAIT_OBJECT_0 => return self.limit(0),
                 WAIT_TIMEOUT => (),
                 _ => return Err(io::Error::last_os_error()),
             }
@@ -162,7 +169,7 @@ pub fn release_on_exit(value: &str) -> io::Result<()> {
 
 impl Drop for Guard {
     fn drop(&mut self) {
-        let _ = self.limit(false);
+        let _ = self.limit(0);
     }
 }
 
@@ -174,8 +181,8 @@ mod tests {
     #[test]
     fn windows_applies_and_clears_the_cap_on_an_empty_job() {
         let mut guard = Guard::new().unwrap();
-        for on in [true, false] {
-            guard.limit(on).unwrap();
+        for cap in [5000, 2500, 1666, 5000, 0] {
+            guard.limit(cap).unwrap();
             let mut rate = Rate::default();
             let ok = unsafe {
                 QueryInformationJobObject(
@@ -187,9 +194,9 @@ mod tests {
                 )
             };
             assert_ne!(ok, 0);
-            assert_eq!(rate.ControlFlags & JOB_OBJECT_CPU_RATE_CONTROL_HARD_CAP != 0, on);
-            if on {
-                assert_eq!(unsafe { rate.Anonymous.CpuRate }, 5000);
+            assert_eq!(rate.ControlFlags & JOB_OBJECT_CPU_RATE_CONTROL_HARD_CAP != 0, cap != 0);
+            if cap != 0 {
+                assert_eq!(unsafe { rate.Anonymous.CpuRate }, cap);
             }
         }
     }

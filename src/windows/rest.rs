@@ -24,23 +24,44 @@ use windows_sys::{
 pub struct Ticket {
     _file: fs::File,
     name: String,
+    dir: std::path::PathBuf,
 }
 
 impl Ticket {
     pub fn register() -> io::Result<Self> {
-        let dir = super::home().join("running");
+        Self::in_dir(super::home().join("running"))
+    }
+
+    fn in_dir(dir: std::path::PathBuf) -> io::Result<Self> {
         fs::create_dir_all(&dir)?;
         let time = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_nanos();
         let name = format!("{time:032}-{}", std::process::id());
-        let file =
-            fs::OpenOptions::new().write(true).create_new(true).custom_flags(FILE_FLAG_DELETE_ON_CLOSE).open(dir.join(&name))?;
-        Ok(Self { _file: file, name })
+        let file = fs::OpenOptions::new()
+            .write(true)
+            .share_mode(0)
+            .create_new(true)
+            .custom_flags(FILE_FLAG_DELETE_ON_CLOSE)
+            .open(dir.join(&name))?;
+        Ok(Self { _file: file, name, dir })
     }
 
-    pub fn newest(&self) -> bool {
-        let Ok(entries) = fs::read_dir(super::home().join("running")) else { return false };
-        let names: Vec<_> = entries.flatten().filter_map(|e| e.file_name().into_string().ok()).collect();
-        names.len() > 1 && names.iter().max() == Some(&self.name)
+    /// Count only tickets held open by live wrappers. A stale file after
+    /// a reboot must never make the only active command eligible to pause.
+    pub fn peers(&self) -> (u32, bool) {
+        let Ok(entries) = fs::read_dir(&self.dir) else { return (1, false) };
+        let (mut count, mut newest) = (1, true);
+        for entry in entries.flatten() {
+            let Ok(name) = entry.file_name().into_string() else { continue };
+            let Some((time, pid)) = name.split_once('-') else { continue };
+            if name == self.name || time.len() != 32 || time.parse::<u128>().is_err() || pid.parse::<u32>().is_err() {
+                continue;
+            }
+            if fs::File::open(entry.path()).is_err_and(|e| e.raw_os_error() == Some(super::ERROR_SHARING_VIOLATION)) {
+                count += 1;
+                newest &= name < self.name;
+            }
+        }
+        (count, count > 1 && newest)
     }
 }
 
@@ -78,6 +99,22 @@ mod tests {
         thread,
         time::Duration,
     };
+
+    #[test]
+    fn only_live_tickets_share_the_cpu_budget() {
+        let dir = std::env::temp_dir().join(format!("aheno-tickets-{}", std::process::id()));
+        let first = Ticket::in_dir(dir.clone()).unwrap();
+        fs::write(dir.join("00000000000000000000000000000001-123"), "").unwrap();
+        assert_eq!(first.peers(), (1, false));
+        thread::sleep(Duration::from_millis(20));
+        let second = Ticket::in_dir(dir.clone()).unwrap();
+        assert_eq!(first.peers(), (2, false));
+        assert_eq!(second.peers(), (2, true));
+        drop(first);
+        assert_eq!(second.peers(), (1, false));
+        drop(second);
+        fs::remove_dir_all(dir).unwrap();
+    }
 
     #[test]
     fn releasing_the_state_handle_lets_the_child_finish() {
