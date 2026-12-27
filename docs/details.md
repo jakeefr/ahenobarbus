@@ -48,7 +48,7 @@ macOS has no way to give a program a fixed percentage. So when an agent takes cl
 
 macOS only says that a Mac is warm once it already is. So ahenobarbus watches the fast cores, which make nearly all of the heat. Short bursts are free. If they stay busy, it eases jobs until they are not.
 
-How much a Mac can take depends on the Mac, so it learns. It starts at 75% of the fast cores. Every time macOS reports heat it allows 20 points less, and 10 less for each half minute that lasts, down to 60%. So on a cool Mac with little to do, every job has full speed. Every 10 minutes of hard work without heat it allows 5 more, up to 100%, which means no limit. `aheno mode` shows the number. It is in `~/.aheno/budget`; delete the file to start again.
+How much a Mac can take depends on the Mac, so it learns. It starts at 75% of the fast cores. Every time macOS reports heat it allows 20 points less, and 10 less for each half minute that lasts, down to 35%. One steady job on one core is about 25%, so that always has full speed. Every 30 minutes of hard work without heat it allows 5 more, up to 100%, which means no limit. `aheno mode` shows the number. It is in `~/.aheno/budget`; delete the file to start again.
 
 It cannot promise that your Mac never gets warm: your own apps, charging and a hot room count too, and it leaves your apps alone.
 
@@ -184,6 +184,10 @@ PATH for extensions in PATHEXT, so `aheno run npm test` finds `npm.cmd`.
 With 15% or less of the memory free, the next job waits for up to 60 seconds. Change that with
 `--max-wait`. Agents can ask first with `aheno check`, or `aheno check --json`: the exit code is
 0 to go ahead and 75 to wait, as on a Mac. It only looks at memory, and says so.
+
+Run `aheno log` to see the last 30 events, newest first. Waits include the PID,
+the total wait and the last reason. The log omits command names,
+paths and arguments. It keeps one previous file when it rotates at 256 KiB.
 
 See [Windows setup and limits](windows.md) for the optional guard, dashboard and agent hooks.
 
