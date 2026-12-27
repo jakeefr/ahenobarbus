@@ -220,7 +220,7 @@ fn run(slots: usize, max_wait: Duration, cmd: &[OsString]) -> io::Result<i32> {
 /// Takes the options of `run` from the front; returns the slots, the longest wait for memory
 /// and the command.
 fn options(mut a: &[OsString]) -> (usize, Duration, &[OsString]) {
-    let (mut slots, mut max_wait) = (memory().map_or(1, |m| default_slots(m.bytes[0])), 60);
+    let (mut slots, mut max_wait) = (None, 60);
     while let Some(flag) = a.first().map(|f| f.to_string_lossy()).filter(|f| f.starts_with("--")) {
         if flag == "--" {
             a = &a[1..];
@@ -231,12 +231,13 @@ fn options(mut a: &[OsString]) -> (usize, Duration, &[OsString]) {
         }
         let Some(n) = a.get(1).and_then(|v| v.to_str()?.parse::<u64>().ok()) else { fail(&format!("{flag} needs a number")) };
         if flag == "--slots" {
-            slots = usize::try_from(n.max(1)).unwrap_or_else(|_| fail("--slots is too large"));
+            slots = Some(usize::try_from(n.max(1)).unwrap_or_else(|_| fail("--slots is too large")));
         } else {
             max_wait = n;
         }
         a = &a[2..];
     }
+    let slots = slots.unwrap_or_else(|| memory().map_or(1, |m| default_slots(m.bytes[0])));
     (slots, Duration::from_secs(max_wait), a)
 }
 
@@ -270,6 +271,16 @@ pub fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn without_an_override_run_uses_total_physical_memory() {
+        let total = memory().unwrap().bytes[0];
+        assert!(total > 0);
+        let args = [OsString::from("cargo"), OsString::from("test")];
+        let (slots, _, command) = options(&args);
+        assert_eq!(slots, default_slots(total));
+        assert_eq!(command, args);
+    }
 
     #[test]
     fn one_slot_per_eight_gb_unless_overridden() {
