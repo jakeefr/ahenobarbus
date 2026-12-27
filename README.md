@@ -41,7 +41,7 @@ aheno run cargo test
 | | Mac | Windows |
 | --- | :---: | :---: |
 | Heavy commands take turns, with `aheno run` | ✓ | ✓ |
-| Agents' commands take turns by themselves | ✓ | not yet |
+| Agents' commands take turns by themselves | ✓ | pre-command checks only |
 | Works in the background against heat, full memory and lag | ✓ | not yet |
 | Agents can ask if there is room, with `aheno check` | ✓ | memory only |
 | The live dashboard and the log | ✓ | not yet |
