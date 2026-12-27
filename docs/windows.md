@@ -52,5 +52,8 @@ CPU seconds are cumulative. Private memory includes paged-out bytes. Agents runn
 inside a generic node or python process can be missed. A parent with an unknown
 start time or one newer than its child is ignored.
 
-`aheno log` shows recent waits and changes. It keeps no command text or arguments.
+`aheno log` shows the last 30 events across the current and previous log files.
+The PID identifies the aheno wrapper or hook that recorded the event. Windows can
+reuse PIDs after exit. Waits include the elapsed time and last reason. The log
+omits command text, paths and arguments.
 `aheno check --json` reports guard status. Its go or wait decision still uses memory alone.

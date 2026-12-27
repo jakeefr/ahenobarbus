@@ -15,24 +15,31 @@ pub fn record(event: &str) {
     }
     if let Ok(mut f) = fs::OpenOptions::new().create(true).append(true).open(file) {
         let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_secs();
-        let _ = f.write_all(format!("{now}  {event}\n").as_bytes());
+        let _ = f.write_all(format!("{now}  pid {}  {event}\n", std::process::id()).as_bytes());
     }
 }
 
 pub fn log() -> io::Result<()> {
-    match fs::read_to_string(home().join("windows.log")) {
-        Ok(text) => {
-            let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_secs();
-            for line in text.lines().rev().take(30) {
-                if let Some((when, msg)) = line.split_once("  ") {
-                    if let Ok(t) = when.parse::<u64>() {
-                        println!("{:>6}s ago  {msg}", now.saturating_sub(t));
-                    }
-                }
+    let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_secs();
+    let mut shown = 0;
+    for file in ["windows.log", "windows.previous.log"] {
+        let text = match fs::read_to_string(home().join(file)) {
+            Ok(text) => text,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
+            Err(e) => return Err(e),
+        };
+        for line in text.lines().rev() {
+            let Some((when, msg)) = line.split_once("  ") else { continue };
+            let Ok(t) = when.parse::<u64>() else { continue };
+            println!("{:>6}s ago  {msg}", now.saturating_sub(t));
+            shown += 1;
+            if shown == 30 {
+                return Ok(());
             }
         }
-        Err(e) if e.kind() == io::ErrorKind::NotFound => println!("No waits or changes yet."),
-        Err(e) => return Err(e),
+    }
+    if shown == 0 {
+        println!("No waits or changes yet.");
     }
     Ok(())
 }

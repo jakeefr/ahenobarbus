@@ -238,14 +238,19 @@ pub fn hook() {
         let mut monitor = Monitor::default();
         let start = Instant::now();
         monitor.sample();
+        let mut reason = None;
         while start.elapsed() < Duration::from_secs(30) {
             thread::sleep(WINDOW);
-            if !monitor.pressured() && !matches!(try_lock("slot-0"), Ok(None)) {
+            if let Some(pressure) = monitor.pressure_reason() {
+                reason = Some(pressure);
+            } else if matches!(try_lock("slot-0"), Ok(None)) {
+                reason = Some("queue");
+            } else {
                 break;
             }
         }
-        if start.elapsed() >= WINDOW * 2 {
-            super::display::record(&format!("agent command waited {} ms for room", start.elapsed().as_millis()));
+        if let Some(reason) = reason {
+            super::display::record(&format!("agent command waited {} ms, last reason: {reason}", start.elapsed().as_millis()));
         }
     }
     if cursor {

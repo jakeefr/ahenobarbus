@@ -144,7 +144,7 @@ pub fn watch() -> io::Result<()> {
     let mut monitor = pressure::Monitor::default();
     let mut signal = None;
     while registered()? {
-        if monitor.pressured() {
+        if monitor.pressure_reason().is_some() {
             if signal.is_none() {
                 signal = try_lock("pressure")?;
             }

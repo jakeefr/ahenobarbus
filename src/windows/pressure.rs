@@ -67,8 +67,8 @@ impl Monitor {
         Reading { cpu: self.cpu, memory: super::free_percent().map(|n| 100u32.saturating_sub(n)) }
     }
 
-    /// Takes a sample. True while the processor or the memory is nearly full.
-    pub fn pressured(&mut self) -> bool {
+    /// Sample both counters and report why a job should wait.
+    pub fn pressure_reason(&mut self) -> Option<&'static str> {
         let reading = self.sample();
         self.judge(reading)
     }
@@ -78,10 +78,15 @@ impl Monitor {
         self.since = new.map(|t| (now, t));
     }
 
-    fn judge(&mut self, reading: Reading) -> bool {
+    fn judge(&mut self, reading: Reading) -> Option<&'static str> {
         self.cpu_pressed = pressed(self.cpu_pressed, reading.cpu, CPU);
         self.memory_pressed = pressed(self.memory_pressed, reading.memory, MEMORY);
-        self.cpu_pressed || self.memory_pressed
+        match (self.cpu_pressed, self.memory_pressed) {
+            (true, true) => Some("busy CPU and low memory"),
+            (true, false) => Some("busy CPU"),
+            (false, true) => Some("low memory"),
+            (false, false) => None,
+        }
     }
 }
 
@@ -127,7 +132,7 @@ mod tests {
     #[test]
     fn pressure_starts_high_and_ends_lower() {
         let mut m = Monitor::default();
-        let mut cpu = |v| m.judge(Reading { cpu: v, memory: Some(50) });
+        let mut cpu = |v| m.judge(Reading { cpu: v, memory: Some(50) }).is_some();
         assert!(!cpu(None) && !cpu(Some(89)));
         assert!(cpu(Some(90)) && cpu(Some(75)));
         assert!(!cpu(Some(74)) && !cpu(Some(89)));
@@ -138,12 +143,12 @@ mod tests {
     fn processor_and_memory_are_judged_apart() {
         let mut m = Monitor::default();
         let mut both = |cpu, memory| m.judge(Reading { cpu: Some(cpu), memory: Some(memory) });
-        assert!(both(95, 50));
-        // The processor is still pressed, but the memory never was.
-        assert!(both(80, 82));
-        assert!(!both(10, 82));
-        assert!(both(10, 90) && both(10, 85));
-        assert!(!both(80, 79));
+        assert_eq!(both(95, 50), Some("busy CPU"));
+        assert_eq!(both(80, 82), Some("busy CPU"));
+        assert_eq!(both(10, 82), None);
+        assert_eq!(both(10, 90), Some("low memory"));
+        assert_eq!(both(95, 85), Some("busy CPU and low memory"));
+        assert_eq!(both(70, 79), None);
     }
 
     #[test]
