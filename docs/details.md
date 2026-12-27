@@ -181,13 +181,13 @@ directly (for example, `npm.cmd` for an npm script). The queue works only while
 the wrapper is running. When there is no matching executable, aheno also checks
 PATH for extensions in PATHEXT, so `aheno run npm test` finds `npm.cmd`.
 
-With 15% or less of the memory free, the next job waits for up to 60 seconds. Change that with
-`--max-wait`. Agents can ask first with `aheno check`, or `aheno check --json`: the exit code is
-0 to go ahead and 75 to wait, as on a Mac. It only looks at memory, and says so.
-
 Run `aheno log` to see the last 30 waits, newest first. Each entry gives the wrapper PID,
 the total wait and the last reason (queue or low memory). The log omits command names,
 paths and arguments. It keeps one previous file when it rotates at 256 KiB.
+
+With 15% or less of the memory free, the next job waits for up to 60 seconds. Change that with
+`--max-wait`. Agents can ask first with `aheno check`, or `aheno check --json`: the exit code is
+0 to go ahead and 75 to wait, as on a Mac. It only looks at memory, and says so.
 
 There is no background guard and no automatic agent setup on Windows yet.
 
