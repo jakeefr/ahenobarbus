@@ -32,7 +32,7 @@ const HELP: &str = "
   aheno uninstall <agent>    disconnect that agent
   aheno setup guard          start protection now and at login, after confirmation
   aheno uninstall guard      stop protection and remove the login entry
-  aheno uninstall            remove the login entry and this copy?s hooks
+  aheno uninstall            remove the login entry and hooks for this copy
   aheno log                  recent waits and CPU limits
   aheno top                  live view in Windows Terminal
   aheno help                 this text

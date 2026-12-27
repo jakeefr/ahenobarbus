@@ -3,15 +3,20 @@
 use super::{home, hooks, pressure, try_lock};
 use std::{
     env, fs, io,
-    os::windows::process::CommandExt,
-    process::{Command, Stdio},
+    os::windows::{
+        ffi::OsStrExt,
+        io::{AsRawHandle, FromRawHandle, OwnedHandle},
+    },
     ptr, thread,
 };
 use windows_sys::{
     core::{w, PCWSTR},
     Win32::{
-        Foundation::ERROR_FILE_NOT_FOUND,
-        System::{Registry::*, Threading::CREATE_NO_WINDOW},
+        Foundation::{ERROR_FILE_NOT_FOUND, WAIT_TIMEOUT},
+        System::{
+            Registry::*,
+            Threading::{CreateProcessW, WaitForSingleObject, CREATE_NO_WINDOW, PROCESS_INFORMATION, STARTUPINFOW},
+        },
     },
 };
 
@@ -77,21 +82,40 @@ pub fn start() -> io::Result<()> {
     if !registered()? || active() {
         return Ok(());
     }
-    let mut child = Command::new(env::current_exe()?)
-        .arg("watch")
-        .creation_flags(CREATE_NO_WINDOW)
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()?;
+    // A long-lived watcher must not inherit the caller's pipes or keep
+    // its working directory open. Stdio::null alone leaves other handles open.
+    let exe = env::current_exe()?;
+    let program: Vec<u16> = exe.as_os_str().encode_wide().chain([0]).collect();
+    let cwd: Vec<u16> = exe.parent().unwrap().as_os_str().encode_wide().chain([0]).collect();
+    let mut args: Vec<u16> = "aheno watch".encode_utf16().chain([0]).collect();
+    let startup = STARTUPINFOW { cb: size_of::<STARTUPINFOW>() as u32, ..Default::default() };
+    let mut info = PROCESS_INFORMATION::default();
+    let ok = unsafe {
+        CreateProcessW(
+            program.as_ptr(),
+            args.as_mut_ptr(),
+            ptr::null(),
+            ptr::null(),
+            0,
+            CREATE_NO_WINDOW,
+            ptr::null(),
+            cwd.as_ptr(),
+            &startup,
+            &mut info,
+        )
+    };
+    if ok == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    let child = unsafe { OwnedHandle::from_raw_handle(info.hProcess) };
+    drop(unsafe { OwnedHandle::from_raw_handle(info.hThread) });
     for _ in 0..50 {
         if active() {
             return Ok(());
         }
-        if child.try_wait()?.is_some() {
+        if unsafe { WaitForSingleObject(child.as_raw_handle(), 100) } != WAIT_TIMEOUT {
             break;
         }
-        thread::sleep(std::time::Duration::from_millis(100));
     }
     Err(io::Error::other("the background guard did not start"))
 }
