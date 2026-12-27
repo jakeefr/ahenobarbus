@@ -1,6 +1,9 @@
 //! `aheno run` on Windows: heavy commands take turns. A turn is a file opened
-//! without sharing, so Windows frees it even if we crash. Nothing here watches
-//! memory or slows other jobs.
+//! without sharing, so Windows frees it even if we crash.
+mod guard;
+mod hooks;
+mod pressure;
+
 use std::{
     env,
     ffi::OsString,
@@ -12,25 +15,23 @@ use std::{
     thread,
     time::Duration,
 };
+use windows_sys::Win32::System::Console::SetConsoleCtrlHandler;
 
 const HELP: &str = "
-  aheno run [options] <command>        run a heavy command when it is its turn
-    --slots <n>              heavy jobs allowed at once (default: 1)
-    --max-wait <seconds>     accepted, but does nothing: memory is not checked on Windows yet
-  aheno help                 this text
-  aheno version              the version
+  aheno run [options] <command>  wait for a turn and run a command
+    --slots <n>                  heavy jobs allowed at once (default: 1)
+    --max-wait <seconds>         extra wait for memory after a turn (default: 60)
+  aheno setup <claude|codex>     wait before heavy agent commands
+  aheno uninstall <claude|codex> remove this executable's hook
+  aheno guard <command>          manage CPU for a command and its children
+  aheno check                    show CPU and physical memory use
+  aheno version                  the version
 
-  Example: aheno run --slots 2 cargo test
-  On Windows only these commands work. Jobs take turns, but nothing is slowed or paused.
-
+  Examples: aheno run --slots 2 cargo test
+            aheno guard claude.exe
 ";
 
 const ERROR_SHARING_VIOLATION: i32 = 32;
-
-#[link(name = "kernel32")]
-extern "system" {
-    fn SetConsoleCtrlHandler(handler: Option<unsafe extern "system" fn(u32) -> i32>, add: i32) -> i32;
-}
 
 /// Ctrl-C and Ctrl-Break already reach the child through the console. We stay to
 /// keep its turn and to pass on its exit code.
@@ -92,27 +93,48 @@ fn turn(slots: usize) -> io::Result<File> {
     }
 }
 
-fn run(slots: usize, cmd: &[OsString]) -> io::Result<i32> {
+fn run(slots: usize, wait: Duration, cmd: &[OsString]) -> io::Result<i32> {
     // A job inside a job already has a turn. Waiting again would deadlock.
-    let _turn = match env::var_os("AHENO_JOB") {
+    let slot = match env::var_os("AHENO_JOB") {
         Some(_) => None,
         // Without a place to write nobody can take turns. The command matters more.
         None => turn(slots).map_err(|e| eprintln!("aheno: not waiting for a turn: {}: {e}", home().display())).ok(),
     };
+    if slot.is_some() {
+        let since = std::time::Instant::now();
+        let mut monitor = pressure::Monitor::default();
+        while since.elapsed() < wait && monitor.sample().memory.is_some_and(|m| m >= pressure::MEMORY.0) {
+            thread::sleep(pressure::WINDOW);
+        }
+    }
+    launch(cmd, None)
+}
+
+fn launch(cmd: &[OsString], mut guard: Option<guard::Guard>) -> io::Result<i32> {
     unsafe { SetConsoleCtrlHandler(Some(leave_to_child), 1) };
-    let mut child = match Command::new(&cmd[0]).args(&cmd[1..]).env("AHENO_JOB", "1").spawn() {
+    let mut command = Command::new(&cmd[0]);
+    if guard.is_none() {
+        command.env("AHENO_JOB", "1");
+    }
+    let mut child = match command.args(&cmd[1..]).spawn() {
         Ok(c) => c,
         Err(e) => {
             eprintln!("aheno: {}: {e}", cmd[0].to_string_lossy());
             return Ok(if e.kind() == io::ErrorKind::NotFound { 127 } else { 126 });
         }
     };
+    if let Some(guard) = &mut guard {
+        if let Err(e) = guard.watch(&child) {
+            eprintln!("aheno: CPU control unavailable: {e}");
+        }
+    }
     Ok(child.wait()?.code().unwrap_or(1))
 }
 
-/// Takes the options of `run` from the front; returns the slots and the command.
-fn options(mut a: &[OsString]) -> (usize, &[OsString]) {
+/// Only options before the command belong to aheno.
+fn options(mut a: &[OsString]) -> (usize, Duration, &[OsString]) {
     let mut slots = 1;
+    let mut wait = 60;
     while let Some(flag) = a.first().map(|f| f.to_string_lossy()).filter(|f| f.starts_with("--")) {
         if flag == "--" {
             a = &a[1..];
@@ -124,10 +146,12 @@ fn options(mut a: &[OsString]) -> (usize, &[OsString]) {
         let Some(n) = a.get(1).and_then(|v| v.to_str()?.parse::<u64>().ok()) else { fail(&format!("{flag} needs a number")) };
         if flag == "--slots" {
             slots = usize::try_from(n.max(1)).unwrap_or_else(|_| fail("--slots is too large"));
+        } else {
+            wait = n;
         }
         a = &a[2..];
     }
-    (slots, a)
+    (slots, Duration::from_secs(wait), a)
 }
 
 pub fn main() {
@@ -140,15 +164,31 @@ pub fn main() {
         ["version" | "--version" | "-V", extra, ..] => {
             fail(&format!("version takes nothing after it, but got {extra}. Try: aheno help"))
         }
+        ["setup" | "uninstall", agent] => hooks::configure(agent, words[0] == "setup").unwrap_or_else(|e| fail(&e.to_string())),
+        ["setup" | "uninstall", ..] => fail("choose one agent: claude or codex"),
+        ["hook"] => hooks::hook(),
+        ["guard", _, ..] => {
+            let guard = guard::Guard::attach().unwrap_or_else(|e| fail(&format!("cannot start guard: {e}")));
+            exit(launch(&a[1..], Some(guard)).unwrap_or_else(|e| fail(&e.to_string())))
+        }
+        ["guard"] => fail("guard needs a command, for example: aheno guard claude.exe"),
+        ["check"] => {
+            let mut m = pressure::Monitor::default();
+            m.sample();
+            thread::sleep(pressure::WINDOW);
+            let r = m.sample();
+            let pct = |v: Option<u32>| v.map_or_else(|| "unknown".into(), |n| format!("{n}%"));
+            println!("CPU: {}   memory: {}", pct(r.cpu), pct(r.memory));
+        }
         ["run", ..] => {
-            let (slots, cmd) = options(&a[1..]);
+            let (slots, wait, cmd) = options(&a[1..]);
             if cmd.is_empty() {
                 fail("run needs a command, for example: aheno run --slots 2 cargo test");
             }
-            exit(run(slots, cmd).unwrap_or_else(|e| fail(&e.to_string())))
+            exit(run(slots, wait, cmd).unwrap_or_else(|e| fail(&e.to_string())))
         }
         ["help" | "--help" | "-h", other, ..] | [other, ..] => {
-            fail(&format!("{other} is not supported on Windows. Only aheno run is. Try: aheno help"))
+            fail(&format!("{other} is not supported on Windows. Try: aheno help"))
         }
     }
 }

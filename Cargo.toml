@@ -24,6 +24,17 @@ path = "tests/cli.rs"
 libc = "0.2"
 serde_json = { version = "1", features = ["preserve_order"] }
 
+[target."cfg(windows)".dependencies]
+serde_json = { version = "1", features = ["preserve_order"] }
+windows-sys = { version = "0.61", features = [
+    "Win32_Security",
+    "Win32_Storage_FileSystem",
+    "Win32_System_Console",
+    "Win32_System_JobObjects",
+    "Win32_System_SystemInformation",
+    "Win32_System_Threading",
+] }
+
 [profile.release]
 opt-level = "z"
 lto = true
