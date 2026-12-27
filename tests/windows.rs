@@ -43,6 +43,21 @@ fn heavy_jobs_take_turns() {
 }
 
 #[test]
+fn help_stops_at_the_child_command() {
+    for name in ["run", "check", "jobs", "setup", "uninstall", "log", "top", "version"] {
+        for args in [["help", name], [name, "--help"], [name, "-h"]] {
+            let out = Command::new(BIN).args(args).output().unwrap();
+            assert!(out.status.success(), "{args:?}");
+            assert!(String::from_utf8_lossy(&out.stdout).contains("aheno run"));
+        }
+    }
+    let run = |args: &[&str]| Command::new(BIN).env("AHENO_JOB", "1").args(["run", "--slots", "1"]).args(args).output().unwrap();
+    assert!(run(&["--help"]).status.success());
+    let child = run(&["--", "cmd.exe", "/d", "/c", "echo", "--help"]);
+    assert_eq!(String::from_utf8_lossy(&child.stdout).trim(), "--help");
+}
+
+#[test]
 fn reports_bad_options_and_missing_programs() {
     let status = |args: &[&str]| Command::new(BIN).env("AHENO_JOB", "1").args(args).output().unwrap().status.code();
     assert_eq!(status(&["setup"]), Some(2));

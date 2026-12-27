@@ -256,7 +256,14 @@ fn run(slots: usize, max_wait: Duration, cmd: &[OsString]) -> io::Result<i32> {
 /// and the command.
 fn options(mut a: &[OsString]) -> (usize, Duration, &[OsString]) {
     let (mut slots, mut max_wait) = (None, 60);
-    while let Some(flag) = a.first().map(|f| f.to_string_lossy()).filter(|f| f.starts_with("--")) {
+    while let Some(flag) = a.first().map(|f| f.to_string_lossy()) {
+        if flag == "--help" || flag == "-h" {
+            print!("{HELP}");
+            exit(0);
+        }
+        if !flag.starts_with("--") {
+            break;
+        }
         if flag == "--" {
             a = &a[1..];
             break;
@@ -301,7 +308,13 @@ pub fn main() {
         ["background"] => login::start().unwrap_or_else(|e| fail(&e.to_string())),
         ["release-on-exit", handle] => guard::release_on_exit(handle).unwrap_or_else(|e| fail(&e.to_string())),
         ["watch"] => login::watch().unwrap_or_else(|e| fail(&e.to_string())),
-        ["help" | "--help" | "-h"] | ["help", "run" | "check"] | ["run", "--help" | "-h", ..] => print!("{HELP}"),
+        ["help" | "--help" | "-h"]
+        | ["help", "run" | "check" | "jobs" | "setup" | "uninstall" | "log" | "top" | "version"]
+        | ["check" | "jobs" | "setup" | "uninstall" | "log" | "top" | "version", "--help" | "-h"] => print!("{HELP}"),
+        ["setup"] => fail("setup needs claude, codex, cursor or guard. Try: aheno help"),
+        ["setup" | "uninstall", _, _, ..] | ["jobs" | "log" | "top", _, ..] => {
+            fail(&format!("too many arguments for {}. Try: aheno help", words[0]))
+        }
         ["version" | "--version" | "-V"] => println!("aheno {}", env!("CARGO_PKG_VERSION")),
         ["version" | "--version" | "-V", extra, ..] => {
             fail(&format!("version takes nothing after it, but got {extra}. Try: aheno help"))
