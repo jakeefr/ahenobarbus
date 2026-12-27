@@ -116,12 +116,15 @@ mod recovery {
     fn owner_exit_releases_the_pause() {
         const KEY: &str = "AHENO_UNIT_REST_DIR";
         if let Some(dir) = env::var_os(KEY) {
-            let mut child = Command::new("cmd.exe")
-                .current_dir(dir)
-                .args(["/d", "/c", "sort >nul & echo done > finished"])
-                .stdin(Stdio::piped())
-                .spawn()
+            use std::io::Write;
+            let output = fs::OpenOptions::new()
+                .create_new(true)
+                .write(true)
+                .share_mode(0)
+                .open(std::path::PathBuf::from(dir).join("finished"))
                 .unwrap();
+            let mut child = Command::new("sort.exe").stdout(output).stdin(Stdio::piped()).spawn().unwrap();
+            child.stdin.as_mut().unwrap().write_all(b"done\r\n").unwrap();
             let Some(_state) = pause(&child) else {
                 drop(child.stdin.take());
                 child.wait().unwrap();
@@ -144,12 +147,12 @@ mod recovery {
         if status.code() != Some(77) {
             assert_eq!(status.code(), Some(21));
             for _ in 0..100 {
-                if dir.join("finished").exists() {
+                if fs::read(dir.join("finished")).is_ok_and(|v| v.starts_with(b"done")) {
                     break;
                 }
                 thread::sleep(Duration::from_millis(30));
             }
-            assert!(dir.join("finished").exists());
+            assert!(fs::read(dir.join("finished")).unwrap().starts_with(b"done"));
         }
         fs::remove_dir_all(dir).unwrap();
     }
