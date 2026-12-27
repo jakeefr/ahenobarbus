@@ -13,7 +13,7 @@ fn heavy_jobs_take_turns() {
     let dir = std::env::temp_dir().join(format!("aheno queue {}", std::process::id()));
     let run = || {
         let mut c = Command::new(BIN);
-        c.env("AHENO_HOME", &dir).env_remove("AHENO_JOB").arg("run");
+        c.env("AHENO_HOME", &dir).env_remove("AHENO_JOB").args(["run", "--slots", "1"]);
         c
     };
 

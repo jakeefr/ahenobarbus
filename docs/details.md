@@ -174,7 +174,8 @@ cargo install --locked --git https://github.com/farilyaz/ahenobarbus
 aheno run cargo test
 ```
 
-Start another build the same way in a second terminal and it waits until the first exits.
+By default one job runs per 8 GB of physical memory, with at least one slot.
+Use `run --slots 1` in both terminals to make a second build wait for the first.
 To let two run at once, use `run --slots 2` in both terminals. Give the program name
 directly (for example, `npm.cmd` for an npm script). The queue works only while
 the wrapper is running. When there is no matching executable, aheno also checks
