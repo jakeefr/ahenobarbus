@@ -59,19 +59,35 @@ fn edit(doc: &mut Value, ours: Value, add: bool, cursor: bool) -> io::Result<boo
     }
     let events = root.entry("hooks").or_insert(json!({})).as_object_mut().ok_or_else(invalid)?;
     let groups = events.entry(event).or_insert(json!([])).as_array_mut().ok_or_else(invalid)?;
-    if add {
-        if groups.contains(&ours) {
-            return Ok(false);
+    let expected = if cursor { &ours } else { &ours["hooks"][0] };
+    let matches = |hook: &Value| {
+        hook["command"] == expected["command"] && hook["type"] == expected["type"] && hook["args"] == expected["args"]
+    };
+    let mut found = false;
+    groups.retain_mut(|group| {
+        if cursor {
+            let ours = matches(group);
+            found |= ours;
+            return add || !ours;
         }
+        let Some(list) = group.get_mut("hooks").and_then(Value::as_array_mut) else { return true };
+        let len = list.len();
+        list.retain(|hook| {
+            let ours = matches(hook);
+            found |= ours;
+            add || !ours
+        });
+        len == 0 || !list.is_empty()
+    });
+    if found == add {
+        return Ok(false);
+    }
+    if add {
         groups.push(ours);
-    } else {
-        let Some(i) = groups.iter().position(|g| g == &ours) else { return Ok(false) };
-        groups.remove(i);
-        if groups.is_empty() {
-            events.shift_remove(event);
-            if events.is_empty() {
-                root.shift_remove("hooks");
-            }
+    } else if groups.is_empty() {
+        events.shift_remove(event);
+        if events.is_empty() {
+            root.shift_remove("hooks");
         }
     }
     Ok(true)
@@ -85,14 +101,37 @@ fn read(path: &Path) -> io::Result<Option<Vec<u8>>> {
     }
 }
 
-// Preserve the existing settings file's access controls.
+// MoveFileW never overwrites a file created by another writer.
+fn move_new(from: &Path, to: &Path) -> io::Result<()> {
+    use windows_sys::Win32::Storage::FileSystem::MoveFileW;
+    if unsafe { MoveFileW(wide(from).as_ptr(), wide(to).as_ptr()) } == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
+}
+
+fn wide(path: &Path) -> Vec<u16> {
+    path.as_os_str().encode_wide().chain([0]).collect()
+}
+
+// Preserve access controls. Without a backup, error 1176 can lose the original.
 fn replace(path: &Path, temp: &Path) -> io::Result<()> {
     use windows_sys::Win32::Storage::FileSystem::ReplaceFileW;
-    let wide = |p: &Path| p.as_os_str().encode_wide().chain([0]).collect::<Vec<_>>();
-    let (old, new) = (wide(path), wide(temp));
-    let ok = unsafe { ReplaceFileW(old.as_ptr(), new.as_ptr(), ptr::null(), 0, ptr::null(), ptr::null()) };
+    let backup = temp.with_extension("bak");
+    if backup.try_exists()? || backup.is_symlink() {
+        return Err(io::Error::other(format!("existing backup at {}", backup.display())));
+    }
+    let ok =
+        unsafe { ReplaceFileW(wide(path).as_ptr(), wide(temp).as_ptr(), wide(&backup).as_ptr(), 0, ptr::null(), ptr::null()) };
     if ok == 0 {
-        return Err(io::Error::last_os_error());
+        let error = io::Error::last_os_error();
+        if error.raw_os_error() == Some(1177) && move_new(&backup, path).is_err() {
+            return Err(io::Error::other(format!("could not restore settings from {}", backup.display())));
+        }
+        return Err(error);
+    }
+    if let Err(e) = fs::remove_file(&backup) {
+        eprintln!("aheno: settings updated, backup left at {}: {e}", backup.display());
     }
     Ok(())
 }
@@ -152,10 +191,10 @@ pub fn configure(agent: &str, add: bool) -> io::Result<()> {
         if before.is_some() {
             replace(&path, &temp)
         } else {
-            fs::rename(&temp, &path)
+            move_new(&temp, &path)
         }
     })();
-    if result.is_err() {
+    if result.is_err() && (before.is_none() || path.is_file()) {
         let _ = fs::remove_file(temp);
     }
     result?;
@@ -274,6 +313,51 @@ mod tests {
             assert!(edit(&mut doc, ours, false, cursor).unwrap());
             assert_eq!(before, doc);
         }
+    }
+
+    #[test]
+    fn changed_timeout_does_not_duplicate_or_strand_a_hook() {
+        for agent in ["codex", "claude", "cursor"] {
+            let cursor = agent == "cursor";
+            let ours = group(agent, r"C:\Tools\aheno.exe").unwrap();
+            let other = group(agent, r"C:\Other\aheno.exe").unwrap();
+            let mut doc = json!({});
+            edit(&mut doc, ours.clone(), true, cursor).unwrap();
+            if cursor {
+                doc["hooks"]["beforeShellExecution"][0]["timeout"] = json!(90);
+                doc["hooks"]["beforeShellExecution"].as_array_mut().unwrap().push(other.clone());
+            } else {
+                let handlers = doc["hooks"]["PreToolUse"][0]["hooks"].as_array_mut().unwrap();
+                handlers[0]["timeout"] = json!(90);
+                handlers.push(other["hooks"][0].clone());
+            }
+            assert!(!edit(&mut doc, ours.clone(), true, cursor).unwrap());
+            assert!(edit(&mut doc, ours, false, cursor).unwrap());
+            let mut expected = json!({});
+            edit(&mut expected, other, true, cursor).unwrap();
+            assert_eq!(doc, expected);
+        }
+    }
+
+    #[test]
+    fn publishing_settings_never_overwrites_a_new_file_or_an_existing_backup() {
+        let dir = env::temp_dir().join(format!("aheno publish {}", std::process::id()));
+        fs::create_dir(&dir).unwrap();
+        let path = dir.join("settings.json");
+        let temp = dir.join("settings.tmp");
+        let backup = temp.with_extension("bak");
+        fs::write(&path, "original").unwrap();
+        fs::write(&temp, "updated").unwrap();
+        fs::write(&backup, "older").unwrap();
+        assert!(move_new(&temp, &path).is_err());
+        assert!(replace(&path, &temp).is_err());
+        assert_eq!(fs::read_to_string(&path).unwrap(), "original");
+        assert_eq!(fs::read_to_string(&backup).unwrap(), "older");
+        fs::remove_file(&backup).unwrap();
+        replace(&path, &temp).unwrap();
+        assert_eq!(fs::read_to_string(&path).unwrap(), "updated");
+        assert!(!backup.exists());
+        fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
