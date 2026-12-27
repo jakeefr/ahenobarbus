@@ -185,7 +185,7 @@ With 15% or less of the memory free, the next job waits for up to 60 seconds. Ch
 `--max-wait`. Agents can ask first with `aheno check`, or `aheno check --json`: the exit code is
 0 to go ahead and 75 to wait, as on a Mac. It only looks at memory, and says so.
 
-There is no background guard and no automatic agent setup on Windows yet.
+See [Windows setup and limits](windows.md) for the optional guard, dashboard and agent hooks.
 
 ## Pausing a job yourself
 
