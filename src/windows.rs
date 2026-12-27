@@ -24,12 +24,15 @@ const HELP: &str = "
   aheno jobs                 list agents and the processes they started
   aheno help                 this text
   aheno version              the version
+  aheno log                  recent queue and memory waits
 
   Example: aheno run --slots 2 cargo test
   On Windows only these commands work. Jobs take turns and wait for memory, but
   nothing is slowed or paused, and nobody looks at the heat.
 
 ";
+
+mod history;
 
 const ERROR_SHARING_VIOLATION: i32 = 32;
 
@@ -142,7 +145,9 @@ fn free_slot(slots: usize) -> io::Result<Option<File>> {
 
 /// Stands in line until it is this job's turn. It ends when the file is closed.
 fn turn(slots: usize, max_wait: Duration) -> io::Result<File> {
+    let began = Instant::now();
     let mut told = false;
+    let mut reason = "queue";
     let mut wait = |why: &str| {
         if !told {
             eprintln!("aheno: waiting, {why}");
@@ -165,7 +170,11 @@ fn turn(slots: usize, max_wait: Duration) -> io::Result<File> {
     // It keeps its place in the line meanwhile, so the others do not all start at once.
     let since = Instant::now();
     while since.elapsed() < max_wait && free_percent().is_some_and(|n| n <= TOO_LITTLE) {
+        reason = "low memory";
         wait("this computer is almost out of memory");
+    }
+    if told {
+        history::record(&format!("waited {} ms, last reason: {reason}", began.elapsed().as_millis()));
     }
     Ok(turn)
 }
@@ -246,7 +255,13 @@ pub fn main() {
     let words: Vec<_> = a.iter().map(|w| w.to_string_lossy()).collect();
     let words: Vec<&str> = words.iter().map(|w| w.as_ref()).collect();
     match words[..] {
-        [] | ["help" | "--help" | "-h"] | ["help", "run" | "check"] | ["run", "--help" | "-h", ..] => print!("{HELP}"),
+        []
+        | ["help" | "--help" | "-h"]
+        | ["help", "run" | "check" | "log"]
+        | ["log", "--help" | "-h"]
+        | ["run", "--help" | "-h", ..] => print!("{HELP}"),
+        ["log"] => history::log().unwrap_or_else(|e| fail(&e.to_string())),
+        ["log", ..] => fail("log takes no arguments on Windows"),
         ["version" | "--version" | "-V"] => println!("aheno {}", env!("CARGO_PKG_VERSION")),
         ["version" | "--version" | "-V", extra, ..] => {
             fail(&format!("version takes nothing after it, but got {extra}. Try: aheno help"))
