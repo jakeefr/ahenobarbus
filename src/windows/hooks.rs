@@ -168,14 +168,47 @@ pub fn configure(agent: &str, add: bool) -> io::Result<()> {
 
 // Recognize common direct build commands without trying to evaluate shell code.
 fn heavy(command: &str) -> bool {
-    let lower = command.to_ascii_lowercase();
-    lower.split([';', '|', '&', '\n']).any(|part| {
-        let mut words = part.split_whitespace().peekable();
-        if matches!(words.peek(), Some(&"cmd" | &"cmd.exe" | &"powershell" | &"powershell.exe" | &"pwsh" | &"pwsh.exe")) {
-            words.by_ref().find(|w| matches!(*w, "/c" | "-c" | "-command"));
+    scan(&command.to_ascii_lowercase(), 2)
+}
+
+// Spaces in program paths and separators in echoed text are literal.
+fn split_unquoted(line: &str, separator: fn(char) -> bool) -> impl Iterator<Item = &str> {
+    let mut quote = None;
+    line.split(move |c| {
+        if quote == Some(c) {
+            quote = None;
+        } else if quote.is_none() {
+            if !matches!(c, '"' | '\'') {
+                return separator(c);
+            }
+            quote = Some(c);
         }
+        false
+    })
+    .filter(|word| !word.is_empty())
+}
+
+fn scan(line: &str, shells_left: u8) -> bool {
+    split_unquoted(line, |c| matches!(c, ';' | '|' | '&' | '\n')).any(|part| {
+        let mut words = split_unquoted(part, char::is_whitespace);
         let name = words.next().unwrap_or("").trim_matches(['\'', '"']).rsplit(['/', '\\']).next().unwrap_or("");
         let name = name.strip_suffix(".exe").or_else(|| name.strip_suffix(".cmd")).unwrap_or(name);
+        if matches!(name, "cmd" | "powershell" | "pwsh" | "bash" | "sh") {
+            if shells_left == 0 || !words.any(|w| matches!(w, "/c" | "-c" | "-lc" | "-command")) {
+                return false;
+            }
+            let rest = words.collect::<Vec<_>>().join(" ");
+            let inner = ['"', '\'']
+                .into_iter()
+                .find_map(|q| {
+                    let inner = rest.strip_prefix(q)?.strip_suffix(q)?;
+                    // cmd /c ""path with spaces" build" wraps the whole line.
+                    // In /c "path with spaces" "build" the quotes belong to the arguments.
+                    (inner.starts_with(q) || !inner.contains(q)).then_some(inner)
+                })
+                .unwrap_or(&rest);
+            return scan(inner, shells_left - 1);
+        }
         let mut sub = words.next().unwrap_or("").trim_matches(['"', '\'']);
         if sub == "run" && matches!(name, "npm" | "pnpm" | "yarn" | "bun") {
             sub = words.next().unwrap_or("").trim_matches(['"', '\'']);
@@ -241,6 +274,12 @@ mod tests {
     #[test]
     fn recognizes_common_windows_commands() {
         for line in [
+            r#"& "C:\Program Files\dotnet\dotnet.exe" build"#,
+            r#"cmd /d /c ""C:\Program Files\nodejs\npm.cmd" run build""#,
+            r#"cmd /c "C:\Program Files\dotnet.exe" "build""#,
+            "bash -lc 'cargo test'",
+            r#"powershell.exe -Command "cd app; cargo test""#,
+            r#""C:\Program Files\PowerShell\7\pwsh.exe" -c "& 'C:\Program Files\dotnet.exe' test""#,
             r#"cmd.exe /d /c "cargo test""#,
             "pwsh -Command dotnet build",
             r"C:\bin\cargo.exe test",
@@ -251,7 +290,15 @@ mod tests {
         ] {
             assert!(heavy(line), "{line}");
         }
-        for line in ["echo cargo build", "git status", "cargo fmt", "npm --version", "aheno run cargo test"] {
+        for line in [
+            r#"echo "status && cargo test""#,
+            "Write-Output 'a; npm run build'",
+            "echo cargo build",
+            "git status",
+            "cargo fmt",
+            "npm --version",
+            "aheno run cargo test",
+        ] {
             assert!(!heavy(line), "{line}");
         }
     }
