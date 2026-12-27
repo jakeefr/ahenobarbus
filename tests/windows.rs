@@ -86,12 +86,14 @@ fn setup_and_removal_keep_other_hooks() {
         let groups = doc["hooks"]["PreToolUse"].as_array().unwrap();
         assert_eq!(groups.len(), 2);
         let added = &groups[1]["hooks"][0];
-        if agent == "claude" {
+        let command = added["command"].as_str().unwrap();
+        let program = if agent == "claude" {
             assert_eq!(added["args"], json!(["hook"]));
-            assert_eq!(added["command"], BIN);
+            command
         } else {
-            assert_eq!(added["command"], format!("\"{}\" hook", BIN.replace('\\', "/")));
-        }
+            command.strip_prefix('"').unwrap().strip_suffix("\" hook").unwrap()
+        };
+        assert_eq!(fs::canonicalize(program).unwrap(), fs::canonicalize(BIN).unwrap());
         assert!(configure("uninstall").status.success());
         assert_eq!(serde_json::from_slice::<Value>(&fs::read(&path).unwrap()).unwrap(), old);
         for bad in ["{", r#"{"hooks":{"PreToolUse":false}}"#] {
