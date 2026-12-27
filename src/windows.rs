@@ -3,11 +3,11 @@
 //! we crash. Nothing here slows other jobs or looks at heat.
 use std::{
     env,
-    ffi::OsString,
+    ffi::{OsStr, OsString},
     fs::{self, File, OpenOptions},
     io,
     os::windows::fs::OpenOptionsExt,
-    path::PathBuf,
+    path::{Path, PathBuf},
     process::{exit, Command},
     thread,
     time::{Duration, Instant},
@@ -162,6 +162,27 @@ fn turn(slots: usize, max_wait: Duration) -> io::Result<File> {
     Ok(turn)
 }
 
+/// Rust already looks for .exe. Try the other extensions only for a missing bare name.
+fn on_path(name: &OsStr) -> Option<PathBuf> {
+    let path = Path::new(name);
+    if path.extension().is_some() || path.file_name() != Some(name) {
+        return None;
+    }
+    let extensions = env::var_os("PATHEXT").unwrap_or_else(|| ".COM;.BAT;.CMD".into());
+    for dir in env::split_paths(&env::var_os("PATH")?).filter(|p| !p.as_os_str().is_empty()) {
+        for ext in env::split_paths(&extensions) {
+            let Some(suffix) = ext.to_str().and_then(|s| s.strip_prefix('.')) else { continue };
+            if !suffix.is_empty() && suffix.chars().all(|c| c.is_ascii_alphanumeric()) {
+                let candidate = dir.join(name).with_extension(suffix);
+                if candidate.is_file() {
+                    return Some(candidate);
+                }
+            }
+        }
+    }
+    None
+}
+
 fn run(slots: usize, max_wait: Duration, cmd: &[OsString]) -> io::Result<i32> {
     // A job inside a job already has a turn. Waiting again would deadlock.
     let _turn = match env::var_os("AHENO_JOB") {
@@ -170,7 +191,15 @@ fn run(slots: usize, max_wait: Duration, cmd: &[OsString]) -> io::Result<i32> {
         None => turn(slots, max_wait).map_err(|e| eprintln!("aheno: not waiting for a turn: {}: {e}", home().display())).ok(),
     };
     unsafe { SetConsoleCtrlHandler(Some(leave_to_child), 1) };
-    let mut child = match Command::new(&cmd[0]).args(&cmd[1..]).env("AHENO_JOB", "1").spawn() {
+    let start = |name: &OsStr| Command::new(name).args(&cmd[1..]).env("AHENO_JOB", "1").spawn();
+    let mut child = match start(&cmd[0]).or_else(|e| {
+        if e.kind() == io::ErrorKind::NotFound {
+            if let Some(path) = on_path(&cmd[0]) {
+                return start(path.as_os_str());
+            }
+        }
+        Err(e)
+    }) {
         Ok(c) => c,
         Err(e) => {
             eprintln!("aheno: {}: {e}", cmd[0].to_string_lossy());

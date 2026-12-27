@@ -177,7 +177,8 @@ aheno run cargo test
 Start another build the same way in a second terminal and it waits until the first exits.
 To let two run at once, use `run --slots 2` in both terminals. Give the program name
 directly (for example, `npm.cmd` for an npm script). The queue works only while
-the wrapper is running.
+the wrapper is running. When there is no matching executable, aheno also checks
+PATH for extensions in PATHEXT, so `aheno run npm test` finds `npm.cmd`.
 
 With 15% or less of the memory free, the next job waits for up to 60 seconds. Change that with
 `--max-wait`. Agents can ask first with `aheno check`, or `aheno check --json`: the exit code is

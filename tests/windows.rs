@@ -97,3 +97,27 @@ fn the_real_memory_is_a_percentage() {
     let free = text.split("\"memory_free_percent\":").nth(1).and_then(|t| t.split(',').next()).unwrap();
     assert!((1..=100).contains(&free.parse::<u32>().unwrap()), "{text}");
 }
+
+#[test]
+fn finds_a_batch_file_on_path() {
+    let dir = std::env::temp_dir().join(format!("aheno path {}", std::process::id()));
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(dir.join("aheno-example.cmd"), "@echo off\r\necho found\r\n\"%AHENO_TEST_EXE%\" version %*\r\nexit /b 19\r\n")
+        .unwrap();
+    let run = |ext: &str| {
+        Command::new(BIN)
+            .env("AHENO_TEST_EXE", BIN)
+            .env("PATH", &dir)
+            .env("PATHEXT", ext)
+            .env("AHENO_JOB", "1")
+            .args(["run", "aheno-example", "say \"hi\" now"])
+            .output()
+            .unwrap()
+    };
+    assert_eq!(run(".BAT").status.code(), Some(127));
+    let out = run(".BAT;.CMD");
+    assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "found");
+    assert_eq!(out.status.code(), Some(19), "{out:?}");
+    assert!(String::from_utf8_lossy(&out.stderr).contains("got say \"hi\" now."), "{out:?}");
+    fs::remove_dir_all(dir).unwrap();
+}
