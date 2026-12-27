@@ -31,7 +31,7 @@ Then forget about it. It works in the background, starts at login, and uses less
 
 ### Windows (experimental)
 
-You can queue commands by hand. From a checkout with Rust installed, run:
+From a checkout with Rust installed, run:
 
 ```powershell
 cargo build --release --locked
@@ -41,8 +41,21 @@ cargo build --release --locked
 Start another build the same way in a second terminal and it waits until the first exits.
 To let two run at once, use `run --slots 2` in both terminals. Give the program name
 directly (for example, `npm.cmd` for an npm script). The queue works only while
-the wrapper is running. There is no background guard, automatic agent setup or
-memory check on Windows. The rest of this guide describes macOS.
+the wrapper is running. After getting a slot, it waits up to 60 seconds if
+physical memory use is at least 90%. Use `--max-wait 0` to skip that extra wait.
+
+**Connect an agent.** Keep the executable in a stable location. Run
+`aheno setup codex` or `aheno setup claude` from there. Start a new session
+and review the hook in `/hooks`. The hook is installed for that user across
+projects. Run `aheno uninstall codex` or `aheno uninstall claude` from the
+same location to remove it.
+
+**Manage a running command.** Start the agent with `aheno guard claude.exe`
+or `aheno guard codex.cmd`. The guard watches that session and its children
+until the command exits. It leaves existing sessions alone. Use `aheno check`
+to see current CPU and memory use.
+
+[How the Windows guard and hooks work](docs/windows.md). The rest of this guide describes macOS.
 
 ## What it does
 
